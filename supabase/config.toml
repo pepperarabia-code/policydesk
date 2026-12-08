@@ -1,0 +1,8 @@
+# Minimal Supabase CLI config (functions only; the database is set up by running the migration in the SQL Editor)
+project_id = "policydesk"
+
+[functions.send-reminders]
+verify_jwt = false
+
+[functions.razorpay-webhook]
+verify_jwt = false

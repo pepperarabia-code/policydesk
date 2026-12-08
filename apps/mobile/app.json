@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "PolicyDesk",
+    "slug": "policydesk",
+    "scheme": "policydesk",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "ios": { "bundleIdentifier": "com.policydesk.app", "supportsTablet": false, "infoPlist": { "NSPhotoLibraryUsageDescription": "Choose a policy photo or your profile photo.", "NSCameraUsageDescription": "Take a photo of a policy or RC book to fill details." } },
+    "android": { "package": "com.policydesk.app", "adaptiveIcon": { "foregroundImage": "./assets/icon.png", "backgroundColor": "#0E6B4F" },
+      "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW", "android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE", "com.google.android.c2dm.permission.RECEIVE"] },
+    "plugins": [
+      "expo-router",
+      ["expo-image-picker", { "microphonePermission": false }],
+      "expo-web-browser",
+      "expo-sharing",
+      "expo-status-bar",
+      "expo-font",
+      "@react-native-community/datetimepicker",
+      ["expo-notifications", { "icon": "./assets/notification-icon.png", "color": "#0E6B4F", "enableRemoteNotifications": false }],
+      ["expo-splash-screen", { "image": "./assets/icon.png", "imageWidth": 120, "backgroundColor": "#0E6B4F" }]
+    ],
+    "experiments": { "typedRoutes": false }
+  }
+}

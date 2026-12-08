@@ -1,0 +1,4 @@
+# keep the line endings these files already have (LF) on every computer
+* text=auto eol=lf
+*.png binary
+*.jpg binary

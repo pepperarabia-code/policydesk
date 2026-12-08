@@ -1,0 +1,34 @@
+# dependencies and build output
+node_modules/
+.expo/
+dist/
+web-build/
+*.tsbuildinfo
+*.log
+expo-env.d.ts
+
+# secrets — never commit these
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/.temp/
+*.pem
+*.p8
+*.p12
+*.jks
+*.keystore
+
+# backups (they hold client data)
+*.sql.gz
+*.tar.gz
+*.gpg
+backup/
+
+.DS_Store
+Thumbs.db
+
+# built apps (made by scripts/build-apk.ps1)
+builds/
+*.apk
+*.aab

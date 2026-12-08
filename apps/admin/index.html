@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolicyDesk Admin</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+:root{--pri:#0E6B4F;--priD:#0B3D2E;--amb:#F59E0B;--bg:#F4F7F5;--card:#fff;--ink:#14201B;--mut:#56665F;--line:#E1E9E5;--tint:#E4F2EB;--red:#B42318;--redT:#FDECEA;--ambT:#FFF7E0}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+button,input,select,textarea{font:inherit}a{color:var(--pri)}
+.wrap{display:flex;flex-wrap:wrap;min-height:100vh}
+aside{flex:1 1 220px;max-width:100%;background:var(--priD);color:#CDE7DC;padding:22px 14px;display:flex;flex-direction:column;gap:18px}
+aside b{color:#fff;font-size:18px;padding:0 8px}
+aside nav{display:flex;flex-direction:column;gap:2px}
+aside nav button{all:unset;cursor:pointer;padding:11px 12px;border-radius:10px;color:#CDE7DC}
+aside nav button.on{background:var(--pri);color:#fff;font-weight:600}
+main{flex:999 1 560px;min-width:0;padding:26px 28px 40px;display:flex;flex-direction:column;gap:18px}
+h1{margin:0;font-size:24px}h2{margin:0;font-size:17px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card .n{font-size:28px;font-weight:800}.mut{color:var(--mut)}.sm{font-size:13px}
+.btn{height:40px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:#fff;cursor:pointer;font-weight:600}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}.btn.dang{background:var(--redT);color:var(--red);border-color:transparent}
+input,select,textarea{height:42px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:#fff;width:100%}textarea{height:90px;padding:10px 12px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px;min-width:820px}th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mut);font-size:12px;font-weight:600}
+tr.click{cursor:pointer}tr.click:hover{background:var(--tint)}
+.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700}.g{background:var(--tint);color:var(--pri)}.a{background:var(--ambT);color:#8A3B08}.r{background:var(--redT);color:var(--red)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}.row>*{flex:1 1 160px}
+dialog{border:0;border-radius:16px;padding:20px;max-width:520px;width:92%}dialog::backdrop{background:rgba(0,0,0,.4)}
+.login{max-width:380px;margin:12vh auto;display:flex;flex-direction:column;gap:12px}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#14201B;color:#fff;padding:10px 16px;border-radius:10px}
+</style>
+</head>
+<body>
+<div id="app"><div class="login card"><h1>PolicyDesk Admin</h1><p class="mut">Loading…</p></div></div>
+<dialog id="dlg"></dialog>
+<script src="config.js"></script>
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+const { SUPABASE_URL, SUPABASE_ANON_KEY } = window.PD_CONFIG;
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const inr = (n) => '₹' + Math.round(+n || 0).toLocaleString('en-IN');
+const d = (s) => s ? new Date(s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+const toast = (m) => { const t = document.createElement('div'); t.className = 'toast'; t.textContent = m; document.body.append(t); setTimeout(() => t.remove(), 2500); };
+let view = 'overview', agents = [], plans = [], q = '';
+
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return loginView();
+  const { data: isAdmin } = await sb.rpc('is_admin');
+  if (!isAdmin) { $('#app').innerHTML = `<div class="login card"><h1>No admin access</h1><p class="mut">${esc(session.user.email)} is not a platform admin. Add it to the admins table (see supabase/setup/cron.sql).</p><button class="btn" id="out">Sign out</button></div>`; $('#out').onclick = () => sb.auth.signOut().then(boot); return; }
+  await load(); render();
+}
+function loginView(sent = false, email = '') {
+  $('#app').innerHTML = `<form class="login card" id="lf"><h1>PolicyDesk Admin</h1><p class="mut sm">Sign in with your admin email. We send a one-time code.</p>
+  <label class="sm mut" for="em">Email</label><input id="em" type="email" required value="${esc(email)}" ${sent ? 'readonly' : ''}>
+  ${sent ? '<label class="sm mut" for="code">Code from the email</label><input id="code" inputmode="numeric" required>' : ''}
+  <button class="btn pri" type="submit">${sent ? 'Sign in' : 'Send code'}</button><p id="err" class="sm" style="color:var(--red)"></p></form>`;
+  $('#lf').onsubmit = async (e) => { e.preventDefault(); const em = $('#em').value.trim().toLowerCase();
+    if (!sent) { const { error } = await sb.auth.signInWithOtp({ email: em, options: { shouldCreateUser: false } }); if (error) $('#err').textContent = error.message; else loginView(true, em); }
+    else { const { error } = await sb.auth.verifyOtp({ email: em, token: $('#code').value.trim(), type: 'email' }); if (error) $('#err').textContent = 'That code did not work.'; else boot(); } };
+}
+async function load() {
+  const [a, p] = await Promise.all([sb.rpc('admin_agents'), sb.from('plans').select('*').order('sort')]);
+  if (a.error) toast(a.error.message); agents = a.data || []; plans = p.data || [];
+}
+const active = (a) => a.status === 'active' && new Date(a.plan_expires_at) > new Date();
+const pill = (a) => !active(a) ? `<span class="pill r">${a.status === 'suspended' ? 'Suspended' : 'Expired'}</span>` : a.plan === 'trial' ? '<span class="pill a">Trial</span>' : '<span class="pill g">Paid</span>';
+function shell(body) {
+  const nav = [['overview', 'Overview'], ['agents', 'Agents'], ['announcements', 'Announcements'], ['posters', 'Poster templates'], ['payments', 'Payments'], ['plans', 'Plans & prices'], ['audit', 'Audit log']];
+  $('#app').innerHTML = `<div class="wrap"><aside><b>PolicyDesk Admin</b><nav>${nav.map(([k, l]) => `<button data-v="${k}" class="${view === k ? 'on' : ''}">${l}</button>`).join('')}<button id="out">Sign out</button></nav></aside><main>${body}</main></div>`;
+  document.querySelectorAll('aside nav button[data-v]').forEach((b) => (b.onclick = () => { view = b.dataset.v; render(); }));
+  $('#out').onclick = () => sb.auth.signOut().then(boot);
+}
+function render() {
+  if (view === 'overview') {
+    const paid = agents.filter((a) => active(a) && a.plan !== 'trial'), trial = agents.filter((a) => active(a) && a.plan === 'trial'), ended = agents.filter((a) => !active(a));
+    const mrr = paid.reduce((s, a) => { const p = plans.find((x) => x.code === a.plan); return s + (p ? p.price_inr / p.months : 0); }, 0);
+    const sum = (k) => agents.reduce((s, a) => s + Number(a[k] || 0), 0);
+    shell(`<h1>Overview</h1><p class="mut sm">Totals refresh every night at 2 am IST.</p>
+    <div class="cards"><div class="card"><div class="mut sm">Agents</div><div class="n">${agents.length}</div><div class="sm mut">${paid.length} paid · ${trial.length} trial · ${ended.length} ended</div></div>
+    <div class="card"><div class="mut sm">Monthly revenue (est.)</div><div class="n">${inr(mrr)}</div><div class="sm mut">Paid plans spread per month</div></div>
+    <div class="card"><div class="mut sm">Policies managed</div><div class="n">${sum('policies').toLocaleString('en-IN')}</div><div class="sm mut">${sum('customers').toLocaleString('en-IN')} customers</div></div>
+    <div class="card"><div class="mut sm">Premium on the books</div><div class="n">${inr(sum('premium_total'))}</div><div class="sm mut">${sum('renewals_due_30')} renewals due in 30 days</div></div>
+    <div class="card"><div class="mut sm">AI scans this month</div><div class="n">${sum('scans')}</div><div class="sm mut">${sum('whatsapp')} WhatsApp reminders</div></div></div>
+    <div class="card"><h2>Trials ending soon</h2>${agentTable(trial.filter((a) => (new Date(a.plan_expires_at) - Date.now()) / 864e5 <= 5))}</div>`);
+  } else if (view === 'agents') {
+    const list = agents.filter((a) => !q || [a.name, a.email, a.mobile, a.agency].join(' ').toLowerCase().includes(q.toLowerCase()));
+    shell(`<h1>Agents</h1><input id="q" type="search" placeholder="Search name, email, mobile or agency" value="${esc(q)}"><div class="card">${agentTable(list)}</div>`);
+    $('#q').oninput = (e) => { q = e.target.value; const pos = e.target.selectionStart; render(); const i = $('#q'); i.focus(); i.setSelectionRange(pos, pos); };
+  } else if (view === 'announcements') contentView('announcements');
+  else if (view === 'posters') contentView('poster_templates');
+  else if (view === 'payments') paymentsView();
+  else if (view === 'audit') auditView();
+  else if (view === 'plans') {
+    shell(`<h1>Plans & prices</h1><p class="mut sm">Changes apply to the app straight away. Prices in rupees. Files = policy copies and KYC documents an agent can keep.</p><div class="card scroll"><table><thead><tr><th>Plan</th><th>Months</th><th>Price ₹</th><th>AI scans / month</th><th>WhatsApp / month</th><th>Files kept</th><th></th></tr></thead><tbody>${plans.map((p) => `<tr><td>${esc(p.label)}</td><td>${p.months}</td><td><input data-c="${p.code}" data-k="price_inr" value="${p.price_inr}" style="width:100px"></td><td><input data-c="${p.code}" data-k="scans_per_month" value="${p.scans_per_month}" style="width:90px"></td><td><input data-c="${p.code}" data-k="whatsapp_per_month" value="${p.whatsapp_per_month}" style="width:90px"></td><td><input data-c="${p.code}" data-k="docs_limit" value="${p.docs_limit ?? 0}" style="width:90px"></td><td><button class="btn" data-save="${p.code}">Save</button></td></tr>`).join('')}</tbody></table></div>`);
+    document.querySelectorAll('[data-save]').forEach((b) => (b.onclick = async () => { const c = b.dataset.save; const patch = {}; document.querySelectorAll(`[data-c="${c}"]`).forEach((i) => (patch[i.dataset.k] = Number(i.value))); const { error } = await sb.from('plans').update(patch).eq('code', c); toast(error ? error.message : 'Saved'); await load(); }));
+  }
+}
+async function paymentsView() {
+  shell('<h1>Payments</h1><p class="mut">Loading…</p>');
+  const { data, error } = await sb.from('payments').select('*').eq('status', 'paid').order('paid_at', { ascending: false }).limit(500);
+  if (error) return toast(error.message);
+  const name = (id) => { const a = agents.find((x) => x.id === id); return a ? (a.name || a.email) : id.slice(0, 8); };
+  const month = new Date().toISOString().slice(0, 7), thisMonth = data.filter((p) => String(p.paid_at).startsWith(month));
+  shell(`<h1>Payments</h1><p class="mut sm">Razorpay payments made on the billing website. Each one extends the agent's plan automatically. Refunds are done in the Razorpay dashboard.</p>
+  <div class="cards"><div class="card"><div class="mut sm">This month</div><div class="n">${inr(thisMonth.reduce((s, p) => s + +p.amount_inr, 0))}</div><div class="sm mut">${thisMonth.length} payments</div></div>
+  <div class="card"><div class="mut sm">All time</div><div class="n">${inr(data.reduce((s, p) => s + +p.amount_inr, 0))}</div><div class="sm mut">${data.length} payments</div></div></div>
+  <div class="card scroll"><table><thead><tr><th>Date</th><th>Agent</th><th>Plan</th><th>Amount</th><th>Valid till</th><th>Razorpay payment ID</th></tr></thead><tbody>
+  ${data.map((p) => `<tr><td>${d(p.paid_at)}</td><td>${esc(name(p.agent_id))}</td><td>${esc(plans.find((x) => x.code === p.plan_code)?.label || p.plan_code)}</td><td>${inr(p.amount_inr)}</td><td>${d(p.plan_expires_after)}</td><td>${esc(p.razorpay_payment_id)}</td></tr>`).join('') || '<tr><td colspan="6" class="mut">No payments yet</td></tr>'}</tbody></table></div>`);
+}
+function agentTable(list) {
+  if (!list.length) return '<p class="mut">No agents here.</p>';
+  setTimeout(() => document.querySelectorAll('tr[data-id]').forEach((tr) => (tr.onclick = () => agentDialog(tr.dataset.id))));
+  return `<div class="scroll"><table><thead><tr><th>Agent</th><th>Contact</th><th>Plan</th><th>Valid till</th><th>Customers</th><th>Policies</th><th>Premium</th><th>Scans</th><th>Joined</th></tr></thead><tbody>${list.map((a) => `<tr class="click" data-id="${a.id}"><td><b>${esc(a.name || '(no name)')}</b><div class="sm mut">${esc(a.agency || '')}</div></td><td>${esc(a.email || '')}<div class="sm mut">${esc(a.mobile || '')}</div></td><td>${pill(a)} <span class="sm mut">${esc(a.plan)}</span></td><td>${d(a.plan_expires_at)}</td><td>${a.customers}</td><td>${a.policies}</td><td>${inr(a.premium_total)}</td><td>${a.scans}</td><td>${d(a.created_at)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function agentDialog(id) {
+  const a = agents.find((x) => x.id === id); const dlg = $('#dlg');
+  dlg.innerHTML = `<h2>${esc(a.name || a.email)}</h2><p class="mut sm">${esc(a.email)} · ${esc(a.mobile || '')}<br>${pill(a)} ${esc(a.plan)} · valid till ${d(a.plan_expires_at)}<br>Support access: ${a.allow_support ? 'allowed by agent' : 'off'}</p>
+  <div class="row"><div><label class="sm mut" for="pl">Activate / extend plan</label><select id="pl">${plans.map((p) => `<option value="${p.code}">${esc(p.label)} — ${inr(p.price_inr)}</option>`).join('')}</select></div><button class="btn pri" id="setp">Apply</button></div>
+  <p class="sm mut">Paid plans extend from the current expiry date (or today, if already expired).</p>
+  <div class="row" style="margin-top:14px"><button class="btn ${a.status === 'active' ? 'dang' : ''}" id="sus">${a.status === 'active' ? 'Suspend account' : 'Reactivate account'}</button>${a.allow_support ? '<button class="btn" id="sv">Open records (logged)</button>' : ''}<button class="btn" id="close">Close</button></div>
+  ${a.allow_support ? '' : '<p class="sm mut">Records can be opened only after the agent turns on “Allow support access” in the app’s settings.</p>'}`;
+  dlg.showModal();
+  $('#close').onclick = () => dlg.close();
+  if (a.allow_support) $('#sv').onclick = () => { if (!confirm('Open this agent’s customer and policy records? Your view is written to the audit log.')) return; dlg.close(); supportView(id); };
+  $('#setp').onclick = async () => { const { error } = await sb.rpc('admin_set_plan', { target: id, plan_code: $('#pl').value }); toast(error ? error.message : 'Plan updated'); dlg.close(); await load(); render(); };
+  $('#sus').onclick = async () => { if (!confirm(a.status === 'active' ? 'Suspend this agent? They can still view and export data but not add records.' : 'Reactivate this agent?')) return; const { error } = await sb.from('agents').update({ status: a.status === 'active' ? 'suspended' : 'active' }).eq('id', id); toast(error ? error.message : 'Done'); dlg.close(); await load(); render(); };
+}
+// Read-only look at an agent's records, for support. Works only while the agent allows it; every
+// opening is written to the audit log by the database function.
+async function supportView(id) {
+  const a = agents.find((x) => x.id === id) || {};
+  shell('<h1>Support view</h1><p class="mut">Loading…</p>');
+  const { data, error } = await sb.rpc('admin_support_view', { target: id });
+  if (error) { shell(`<h1>Support view</h1><p style="color:var(--red)">${esc(error.message)}</p><button class="btn" id="back">Back to agents</button>`); $('#back').onclick = () => { view = 'agents'; render(); }; return; }
+  const cname = Object.fromEntries(data.customers.map((c) => [c.id, c.name]));
+  const CAT = { life: 'Life', health: 'Health', motor: 'Motor', wc: 'WC', sme: 'SME' };
+  const tbl = (head, rows, empty) => `<div class="scroll"><table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}" class="mut">${empty}</td></tr>`}</tbody></table></div>`;
+  shell(`<h1>${esc(a.name || a.email || 'Agent')} — records</h1>
+  <p class="sm" style="background:var(--ambT);color:#8A3B08;padding:10px 12px;border-radius:10px">Read only. This view was written to the audit log. The agent allowed support access and can turn it off at any time.</p>
+  <div class="row"><button class="btn" id="back" style="flex:0 0 auto">← Back to agents</button></div>
+  <div class="cards"><div class="card"><div class="mut sm">Customers</div><div class="n">${data.customers.length}</div></div><div class="card"><div class="mut sm">Policies</div><div class="n">${data.policies.length}</div></div><div class="card"><div class="mut sm">Leads</div><div class="n">${data.leads.length}</div></div><div class="card"><div class="mut sm">Claims · endorsements · files</div><div class="n">${data.claims} · ${data.endorsements} · ${data.documents}</div></div></div>
+  <div class="card"><h2>Policies</h2>${tbl(['Customer', 'Type', 'Policy no.', 'Insurer', 'Mode', 'Start', 'End', 'Premium', 'Paid dues'], data.policies.map((p) => `<tr><td>${esc(cname[p.customer_id] || '—')}</td><td>${CAT[p.cat] || esc(p.cat)}</td><td>${esc(p.policy_no || '')}</td><td>${esc(p.insurer || '')}</td><td>${esc(p.mode)}</td><td>${d(p.start_date)}</td><td>${d(p.end_date)}${p.renewed_to ? ' <span class="pill g">Renewed</span>' : ''}</td><td>${inr(p.total)}</td><td>${(p.paid || []).length}</td></tr>`), 'No policies')}</div>
+  <div class="card"><h2>Customers</h2>${tbl(['Name', 'Type', 'Mobile', 'Email', 'City', 'Added'], data.customers.map((c) => `<tr><td>${esc(c.name)}</td><td>${c.type === 'corp' ? 'Corporate' : 'Individual'}</td><td>${esc(c.mobile || '')}</td><td>${esc(c.email || '')}</td><td>${esc(c.city || '')}</td><td>${d(c.created_at)}</td></tr>`), 'No customers')}</div>
+  <div class="card"><h2>Leads</h2>${tbl(['Name', 'Mobile', 'Status', 'Follow-up', 'Added'], data.leads.map((l) => `<tr><td>${esc(l.name)}</td><td>${esc(l.mobile || '')}</td><td>${esc(l.status)}</td><td>${d(l.follow_up)}</td><td>${d(l.created_at)}</td></tr>`), 'No leads')}</div>`);
+  $('#back').onclick = () => { view = 'agents'; render(); };
+}
+async function auditView() {
+  shell('<h1>Audit log</h1><p class="mut">Loading…</p>');
+  const { data, error } = await sb.from('audit_log').select('*').order('at', { ascending: false }).limit(300);
+  if (error) return toast(error.message);
+  const who = (uid) => { if (!uid) return 'System / payment'; const a = agents.find((x) => x.id === uid); return a ? (a.name || a.email) : uid.slice(0, 8); };
+  const TBL = { plans: 'Plan settings', announcements: 'Announcement', poster_templates: 'Poster template' }, OP = { insert: 'added', update: 'changed', delete: 'deleted' };
+  const label = (a) => ({ support_view: 'Opened agent records', account_change: 'Agent plan or status changed' }[a] || (() => { const m = a.match(/^(.*)_(insert|update|delete)$/); return m && TBL[m[1]] ? `${TBL[m[1]]} ${OP[m[2]]}` : a; })());
+  const detail = (r) => r.action === 'account_change' && r.detail ? `${esc(r.detail.plan)} · ${esc(r.detail.status)} · till ${d(r.detail.expires)}` : r.action === 'support_view' ? 'Read only' : esc(r.detail?.title || JSON.stringify(r.detail || {}));
+  shell(`<h1>Audit log</h1><p class="mut sm">Every plan change, suspension and look at an agent’s records. Latest 300 entries.</p>
+  <div class="card scroll"><table><thead><tr><th>When</th><th>By</th><th>What</th><th>Agent</th><th>Details</th></tr></thead><tbody>
+  ${data.map((r) => `<tr><td>${new Date(r.at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td>${esc(who(r.admin_id))}</td><td>${esc(label(r.action))}</td><td>${r.agent_id ? esc(who(r.agent_id)) : '—'}</td><td style="white-space:normal">${detail(r)}</td></tr>`).join('') || '<tr><td colspan="5" class="mut">Nothing logged yet</td></tr>'}</tbody></table></div>`);
+}
+async function contentView(table) {
+  const { data } = await sb.from(table).select('*').order('created_at', { ascending: false });
+  const posters = table === 'poster_templates';
+  shell(`<h1>${posters ? 'Poster templates' : 'Announcements'}</h1><p class="mut sm">${posters ? 'Extra posters shown to every agent in the Posts tab (plain colour background with your words).' : 'Shown on every agent’s home screen while active.'}</p>
+  <form class="card" id="nf" style="display:flex;flex-direction:column;gap:10px">${posters ? `<div class="row"><div><label class="sm mut" for="f1">Name</label><input id="f1" required></div><div><label class="sm mut" for="f2">Category</label><select id="f2"><option>Festivals</option><option>Greetings</option><option>Insurance tips</option></select></div><div><label class="sm mut" for="f4">Date (MM-DD, festivals)</label><input id="f4" placeholder="10-31"></div><div><label class="sm mut" for="f5">Colour</label><input id="f5" type="color" value="#0E6B4F"></div></div><label class="sm mut" for="f3">Headline</label><input id="f3" required>` : `<label class="sm mut" for="f1">Title</label><input id="f1" required>`}<label class="sm mut" for="fb">${posters ? 'Message' : 'Message'}</label><textarea id="fb"></textarea><button class="btn pri" type="submit" style="align-self:flex-start">Add</button></form>
+  <div class="card scroll"><table><thead><tr><th>${posters ? 'Name' : 'Title'}</th><th>${posters ? 'Headline' : 'Message'}</th><th>Active</th><th>Added</th><th></th></tr></thead><tbody>${(data || []).map((r) => `<tr><td>${esc(posters ? r.name : r.title)}</td><td style="white-space:normal">${esc(posters ? r.head : r.body)}</td><td><input type="checkbox" data-t="${r.id}" ${r.active ? 'checked' : ''} style="width:auto;height:auto"></td><td>${d(r.created_at)}</td><td><button class="btn dang" data-del="${r.id}">Delete</button></td></tr>`).join('')}</tbody></table></div>`);
+  $('#nf').onsubmit = async (e) => { e.preventDefault(); const row = posters ? { name: $('#f1').value, cat: $('#f2').value, head: $('#f3').value, date_mmdd: $('#f4').value || null, color: $('#f5').value, msg: $('#fb').value } : { title: $('#f1').value, body: $('#fb').value }; const { error } = await sb.from(table).insert(row); toast(error ? error.message : 'Added'); contentView(table); };
+  document.querySelectorAll('[data-t]').forEach((c) => (c.onchange = async () => { await sb.from(table).update({ active: c.checked }).eq('id', c.dataset.t); toast('Saved'); }));
+  document.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => { if (!confirm('Delete?')) return; await sb.from(table).delete().eq('id', b.dataset.del); contentView(table); }));
+}
+sb.auth.onAuthStateChange((e) => { if (e === 'SIGNED_OUT') boot(); });
+boot();
+</script>
+</body>
+</html>

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolicyDesk — Plans & billing</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+:root{--pri:#0E6B4F;--priD:#0B3D2E;--amb:#F59E0B;--bg:#F4F7F5;--card:#fff;--ink:#14201B;--mut:#56665F;--line:#E1E9E5;--tint:#E4F2EB;--red:#B42318;--redT:#FDECEA}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+button,input{font:inherit}a{color:var(--pri)}
+header{background:var(--priD);color:#fff;padding:16px 20px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+header b{font-size:18px}header button{all:unset;cursor:pointer;color:#CDE7DC;font-size:14px}
+main{max-width:920px;margin:0 auto;padding:24px 16px 48px;display:flex;flex-direction:column;gap:18px}
+h1{margin:0;font-size:24px}h2{margin:0 0 6px;font-size:17px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px}
+.mut{color:var(--mut)}.sm{font-size:13px}
+.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+.plan{display:flex;flex-direction:column;gap:8px;position:relative}
+.plan .price{font-size:30px;font-weight:800}.plan .per{font-size:14px;color:var(--mut);font-weight:500}
+.plan.best{border:2px solid var(--pri)}
+.tag{position:absolute;top:-11px;left:16px;background:var(--amb);color:#3B2300;font-size:12px;font-weight:700;padding:2px 10px;border-radius:999px}
+.btn{height:46px;padding:0 16px;border-radius:12px;border:1px solid var(--line);background:#fff;cursor:pointer;font-weight:700;width:100%}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}.btn:disabled{opacity:.6;cursor:wait}
+input{height:46px;border:1px solid var(--line);border-radius:12px;padding:0 14px;background:#fff;width:100%}
+.login{max-width:400px;margin:8vh auto;display:flex;flex-direction:column;gap:12px}
+.status{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+.pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:13px;font-weight:700;background:var(--tint);color:var(--pri)}.pill.r{background:var(--redT);color:var(--red)}
+.ways{display:flex;flex-wrap:wrap;gap:8px}.ways span{border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-size:13px;background:#fff}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:9px 6px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-size:12px}
+.ok{text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center}.ok .big{font-size:44px}
+footer{text-align:center;font-size:13px;color:var(--mut);padding:0 16px 32px}
+.err{color:var(--red);font-size:14px;min-height:1em;margin:0}
+</style>
+</head>
+<body>
+<header><b>PolicyDesk</b><span id="who"></span></header>
+<main id="app"><div class="card login"><p class="mut">Loading…</p></div></main>
+<footer>Payments are processed securely by Razorpay. <a href="legal.html">Terms, refunds & contact</a> · <a href="privacy.html">Privacy</a></footer>
+<script src="config.js"></script>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+const { SUPABASE_URL, SUPABASE_ANON_KEY } = window.PD_CONFIG;
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const inr = (n) => '₹' + Math.round(+n || 0).toLocaleString('en-IN');
+const day = (s) => s ? new Date(s).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+const per = (m) => m === 1 ? 'per month' : m === 12 ? 'per year' : `for ${m} months`;
+
+async function call(fn, body) {
+  const { data, error } = await sb.functions.invoke(fn, { body });
+  if (error) { let msg = 'Something went wrong. Please try again.'; try { msg = (await error.context.json()).error || msg; } catch {} throw new Error(msg); }
+  return data;
+}
+
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return loginView();
+  $('#who').innerHTML = `<button id="out">Sign out</button>`; $('#out').onclick = () => sb.auth.signOut().then(() => { $('#who').innerHTML = ''; boot(); });
+  const [{ data: me }, { data: plans }, { data: pays }] = await Promise.all([
+    sb.from('agents').select('name,email,plan,plan_expires_at,status').eq('id', session.user.id).maybeSingle(),
+    sb.from('plans').select('*').gt('months', 0).gt('price_inr', 0).order('sort'),
+    sb.from('payments').select('*').eq('status', 'paid').order('created_at', { ascending: false }).limit(20)
+  ]);
+  render(me, plans || [], pays || []);
+}
+
+function loginView(sent = false, email = '') {
+  $('#app').innerHTML = `<form class="card login" id="lf"><h1>Plans & billing</h1>
+  <p class="mut sm">Sign in with the email you use in the PolicyDesk app. We'll email you a one-time code.</p>
+  <input id="em" type="email" placeholder="you@example.com" aria-label="Email" required value="${esc(email)}" ${sent ? 'readonly' : ''}>
+  ${sent ? '<input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from the email" aria-label="Code" required>' : ''}
+  <button class="btn pri" type="submit">${sent ? 'Sign in' : 'Send code'}</button><p class="err" id="err"></p>
+  <p class="mut sm">New to PolicyDesk? Download the app and create your account there first.</p></form>`;
+  $('#lf').onsubmit = async (e) => {
+    e.preventDefault(); const em = $('#em').value.trim(); $('#err').textContent = '';
+    if (!sent) { const { error } = await sb.auth.signInWithOtp({ email: em, options: { shouldCreateUser: false } }); if (error) $('#err').textContent = 'No PolicyDesk account found for that email.'; else loginView(true, em); }
+    else { const { error } = await sb.auth.verifyOtp({ email: em, token: $('#code').value.trim(), type: 'email' }); if (error) $('#err').textContent = 'That code did not work. Check the latest email.'; else boot(); }
+  };
+}
+
+function render(me, plans, pays) {
+  if (!me) { $('#app').innerHTML = `<div class="card">Account not found. Open the PolicyDesk app once to finish setting up, then come back.</div>`; return; }
+  const expired = !me.plan_expires_at || new Date(me.plan_expires_at) < new Date();
+  const cur = plans.find(p => p.code === me.plan);
+  const best = plans.reduce((a, p) => (!a || p.price_inr / p.months < a.price_inr / a.months) ? p : a, null);
+  $('#app').innerHTML = `
+  <div><h1>Hi ${esc(me.name || me.email)}</h1><p class="mut" style="margin:4px 0 0">Choose a plan for your PolicyDesk account.</p></div>
+  <div class="card status"><div><div class="sm mut">Current plan</div><b>${esc(cur?.label || (me.plan === 'trial' ? 'Free trial' : me.plan))}</b></div>
+    <div><div class="sm mut">${expired ? 'Expired on' : 'Valid till'}</div><b>${day(me.plan_expires_at)}</b></div>
+    <span class="pill ${expired || me.status !== 'active' ? 'r' : ''}">${me.status !== 'active' ? 'Suspended' : expired ? 'Expired' : 'Active'}</span></div>
+  <div class="plans">${plans.map(p => {
+    const monthly = plans.find(x => x.months === 1); const save = monthly && p.months > 1 ? Math.round(100 - (p.price_inr / (monthly.price_inr * p.months)) * 100) : 0;
+    return `<div class="card plan ${p === best && plans.length > 1 ? 'best' : ''}">${p === best && plans.length > 1 ? '<span class="tag">Best value</span>' : ''}
+      <h2>${esc(p.label)}</h2><div class="price">${inr(p.price_inr)} <span class="per">${per(p.months)}</span></div>
+      <div class="sm mut">${save > 0 ? `Save ${save}% vs monthly · ` : ''}${p.scans_per_month} AI scans and ${p.whatsapp_per_month} WhatsApp reminders a month</div>
+      <button class="btn pri" data-plan="${esc(p.code)}">${expired ? 'Pay' : 'Extend'} ${inr(p.price_inr)}</button></div>`; }).join('')}</div>
+  <p class="err" id="err"></p>
+  <div class="card"><h2>Pay with</h2><div class="ways"><span>UPI</span><span>Google Pay</span><span>PhonePe</span><span>Paytm</span><span>Debit / credit card</span><span>Netbanking</span></div>
+    <p class="sm mut" style="margin:10px 0 0">${expired ? 'Your plan starts as soon as the payment goes through.' : 'Paying now adds the new period after your current end date, so you never lose days.'} Then reopen the app; your plan updates automatically.</p></div>
+  ${pays.length ? `<div class="card"><h2>Payment history</h2><table><tr><th>Date</th><th>Plan</th><th>Amount</th><th>Payment ID</th></tr>
+    ${pays.map(p => `<tr><td>${day(p.paid_at)}</td><td>${esc(plans.find(x => x.code === p.plan_code)?.label || p.plan_code)}</td><td>${inr(p.amount_inr)}</td><td class="sm">${esc(p.razorpay_payment_id)}</td></tr>`).join('')}</table></div>` : ''}`;
+  document.querySelectorAll('[data-plan]').forEach(b => b.onclick = () => pay(b, b.dataset.plan));
+}
+
+async function pay(btn, plan) {
+  $('#err').textContent = ''; btn.disabled = true; const label = btn.textContent; btn.textContent = 'Opening payment…';
+  try {
+    const o = await call('create-order', { plan });
+    const rzp = new Razorpay({
+      key: o.key, order_id: o.order_id, amount: o.amount, currency: o.currency,
+      name: 'PolicyDesk', description: o.plan_name, prefill: o.prefill, theme: { color: '#0E6B4F' },
+      handler: async (resp) => {
+        $('#app').innerHTML = `<div class="card ok"><p>Confirming your payment…</p></div>`;
+        try { const r = await call('verify-payment', resp); success(r.plan_expires_at); }
+        catch (e) { $('#app').innerHTML = `<div class="card ok"><h2>Payment received</h2><p class="mut">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Refresh</button></div>`; }
+      },
+      modal: { ondismiss: () => { btn.disabled = false; btn.textContent = label; } }
+    });
+    rzp.on('payment.failed', (r) => { $('#err').textContent = 'Payment failed: ' + (r.error?.description || 'please try another method.'); });
+    rzp.open();
+  } catch (e) { $('#err').textContent = e.message; btn.disabled = false; btn.textContent = label; }
+}
+
+function success(exp) {
+  $('#app').innerHTML = `<div class="card ok"><div class="big">✓</div><h1>Payment successful</h1>
+  <p class="mut">Your plan is active till <b>${day(exp)}</b>. Open the PolicyDesk app and pull down to refresh.</p>
+  <button class="btn" style="max-width:240px" id="back">Back to plans</button></div>`;
+  $('#back').onclick = boot;
+}
+boot();
+</script>
+</body>
+</html>
