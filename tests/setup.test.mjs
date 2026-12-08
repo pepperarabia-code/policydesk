@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { dueItems, outstanding } from '../apps/mobile/src/lib/domain.ts';
 import {
-  applyMigrations, authPatch, cronSql, githubRepo, mergeAllowList, migrationFiles, parseRef, pickKeys, publicEnv,
-  publishPages, readEnv, reviewSql, rowsOf, setEasEnv, setEnvVars, setSiteConfig
+  applyMigrations, authPatch, cleanToken, cronSql, githubRepo, mergeAllowList, migrationFiles, parseRef, pickKeys, publicEnv,
+  publishPages, readEnv, reviewSql, rowsOf, setEasEnv, setEnvVars, setSiteConfig, tokenHint
 } from '../scripts/setup.mjs';
 import { SUPABASE_STANDINS } from '../supabase/tests/standins.mjs';
 
@@ -72,27 +72,35 @@ describe('config files', () => {
 describe('login settings', () => {
   const fresh = { mailer_otp_length: 8, mailer_autoconfirm: true, uri_allow_list: 'exp://**', mailer_templates_confirmation_content: '<a href="{{ .ConfirmationURL }}">Confirm</a>', mailer_templates_magic_link_content: '<a href="{{ .ConfirmationURL }}">Log in</a>', rate_limit_email_sent: 2 };
 
-  test('a new project gets 6-digit codes in both emails, confirm email on, and the app redirect', () => {
+  const brevo = { host: 'smtp-relay.brevo.com', port: 587, user: 'u', pass: 'p', from: 'codes@x.in' };
+
+  test('without an email sender: 6-digit codes, confirm email on, the app redirect, and no template change', () => {
     const p = authPatch(fresh);
     assert.equal(p.mailer_otp_length, 6);
     assert.equal(p.mailer_autoconfirm, false);
     assert.equal(p.uri_allow_list, 'exp://**,policydesk://**');
-    // a new agent gets "Confirm signup", a returning one "Magic link": the app asks for a code, so both need it
-    assert.match(p.mailer_templates_confirmation_content, /\{\{ \.Token \}\}/);
-    assert.match(p.mailer_templates_magic_link_content, /\{\{ \.Token \}\}/);
+    // Supabase refuses template changes on free projects that use its own sender (400), so none are sent
+    assert.equal(p.mailer_templates_confirmation_content, undefined);
+    assert.equal(p.mailer_templates_magic_link_content, undefined);
     assert.equal(p.smtp_host, undefined);
   });
 
-  test('email sender: SMTP fields as strings and a higher hourly limit', () => {
-    const p = authPatch(fresh, { smtp: { host: 'smtp-relay.brevo.com', port: 587, user: 'u', pass: 'p', from: 'codes@x.in' } });
+  test('with an email sender: SMTP fields as strings, a higher hourly limit, and the code in both emails', () => {
+    for (const p of [authPatch(fresh, { smtp: brevo }), authPatch({ ...fresh, smtp_host: 'smtp-relay.brevo.com' })]) {
+      // a new agent gets "Confirm signup", a returning one "Magic link": the app asks for a code, so both need it
+      assert.match(p.mailer_templates_confirmation_content, /\{\{ \.Token \}\}/);
+      assert.match(p.mailer_templates_magic_link_content, /\{\{ \.Token \}\}/);
+    }
+    const p = authPatch(fresh, { smtp: brevo });
     assert.equal(p.smtp_port, '587');
     assert.equal(p.smtp_sender_name, 'PolicyDesk');
     assert.equal(p.rate_limit_email_sent, 100);
   });
 
   test('nothing to change when it is already set up', () => {
-    const done = { ...fresh, ...authPatch(fresh) };
+    const done = { ...fresh, smtp_host: 'smtp-relay.brevo.com', ...authPatch({ ...fresh, smtp_host: 'smtp-relay.brevo.com' }) };
     assert.deepEqual(authPatch(done), {});
+    assert.deepEqual(authPatch({ ...fresh, ...authPatch(fresh) }), {});
     assert.equal(mergeAllowList('a, b', ['b', 'c']), 'a,b,c');
   });
 
@@ -232,5 +240,27 @@ describe('GitHub Pages', () => {
       assert.ok(!files().includes('stray.txt'));
       assert.equal(git('--git-dir', remote, 'show', 'main:CNAME'), 'pay.example.in'); // the custom domain stays
     } finally { rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
+  });
+});
+
+describe('access token prompt', () => {
+  const tok = `sbp_${'0123456789abcdef0123'.repeat(2)}`; // made up, same shape as a real one
+
+  test('keeps a clean token and cleans what pasting adds', () => {
+    assert.equal(cleanToken(tok), tok);
+    assert.equal(cleanToken(`  ${tok}\r\n`), tok);
+    assert.equal(cleanToken(`\x1b[200~${tok}\x1b[201~`), tok); // bracketed paste
+    assert.equal(cleanToken(`"${tok}"`), tok);
+    assert.equal(cleanToken(tok + tok), tok); // pasted twice
+    assert.equal(cleanToken(`${tok.slice(0, 20)} ${tok.slice(20)}`), tok); // broken by a line wrap
+  });
+
+  test('rejects what is not a token and says why without showing it', () => {
+    for (const bad of ['', 'sbp_', 'sbp_short', 'eyJhbGciOiJIUzI1NiJ9.e30.x', 'hello world']) assert.equal(cleanToken(bad), null, bad);
+    assert.match(tokenHint('eyJhbGciOiJIUzI1NiJ9.e30.x'), /project API key/);
+    assert.match(tokenHint('abc'), /does not start with sbp_, 3 characters/);
+    const hint = tokenHint('sbp_secretpart');
+    assert.match(hint, /14 characters arrived/);
+    assert.ok(!hint.includes('secretpart'));
   });
 });

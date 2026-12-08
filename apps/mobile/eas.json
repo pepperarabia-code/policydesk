@@ -1,8 +1,32 @@
 {
-  "cli": { "version": ">= 16.0.0", "appVersionSource": "remote" },
-  "build": {
-    "preview": { "distribution": "internal", "android": { "buildType": "apk" } },
-    "production": { "autoIncrement": true }
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "remote"
   },
-  "submit": { "production": {} }
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://secznxoivexyjsfomjyq.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNlY3pueG9pdmV4eWpzZm9tanlxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY3NDAzNTgsImV4cCI6MjExMjMxNjM1OH0.mZO0C97HKhcK19NTw6k1_uG_-XZsS1vbtyrSH0BrjEw",
+        "EXPO_PUBLIC_GOOGLE_LOGIN": "off",
+        "EXPO_PUBLIC_PRIVACY_URL": "https://pepperarabia-code.github.io/policydesk-web/pay/privacy.html"
+      }
+    },
+    "production": {
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_SUPABASE_URL": "https://secznxoivexyjsfomjyq.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNlY3pueG9pdmV4eWpzZm9tanlxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY3NDAzNTgsImV4cCI6MjExMjMxNjM1OH0.mZO0C97HKhcK19NTw6k1_uG_-XZsS1vbtyrSH0BrjEw",
+        "EXPO_PUBLIC_GOOGLE_LOGIN": "off",
+        "EXPO_PUBLIC_PRIVACY_URL": "https://pepperarabia-code.github.io/policydesk-web/pay/privacy.html"
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
 }

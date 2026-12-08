@@ -102,6 +102,23 @@ export function migrationFiles(dir = at('supabase', 'migrations')) {
   });
 }
 
+/**
+ * A Supabase personal access token (sbp_...) from pasted text, or null. Drops what terminals and copying add:
+ * bracketed-paste markers, spaces, line breaks and quotes; keeps the first token if it was pasted twice.
+ */
+export function cleanToken(s) {
+  const t = String(s || '').replace(/\x1b\[20[01]~/g, '').replace(/[\s'"`]/g, '');
+  const first = t.split('sbp_').filter(Boolean)[0];
+  return t.includes('sbp_') && first && /^(?:v\d+_)?[A-Za-z0-9]{32,}$/.test(first) ? `sbp_${first}` : null;
+}
+
+/** Says what is wrong with something that is not an access token, without showing it. */
+export function tokenHint(s) {
+  const t = String(s || '').replace(/\x1b\[20[01]~/g, '').trim();
+  if (!t.includes('sbp_')) return /^eyJ/.test(t) ? 'that looks like a project API key; the access token starts with sbp_' : `it does not start with sbp_, ${t.length} characters arrived`;
+  return `${t.length} characters arrived; a token is sbp_ and 40 more letters and digits`;
+}
+
 /** Owner, repo and GitHub Pages address from a GitHub repo link (https or ssh), or null. */
 export function githubRepo(link) {
   const m = String(link || '').trim().match(/^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/);
@@ -205,10 +222,13 @@ export function authPatch(cfg, { smtp, redirects = [] } = {}) {
   if (cfg.mailer_autoconfirm !== false) p.mailer_autoconfirm = false; // "Confirm email" on
   const allow = mergeAllowList(cfg.uri_allow_list, ['policydesk://**', ...redirects]);
   if (allow !== String(cfg.uri_allow_list || '')) p.uri_allow_list = allow;
-  if (!String(cfg.mailer_templates_confirmation_content || '').includes('.Token')) {
+  // Supabase lets free projects change the emails only once they send through their own SMTP server (Brevo).
+  // Until then its default emails carry a sign-in link but no code, so agents cannot sign in by email yet.
+  const ownSender = Boolean(smtp || cfg.smtp_host);
+  if (ownSender && !String(cfg.mailer_templates_confirmation_content || '').includes('.Token')) {
     p.mailer_templates_confirmation_content = CODE_EMAIL('Welcome to PolicyDesk'); p.mailer_subjects_confirmation = 'Your PolicyDesk code';
   }
-  if (!String(cfg.mailer_templates_magic_link_content || '').includes('.Token')) {
+  if (ownSender && !String(cfg.mailer_templates_magic_link_content || '').includes('.Token')) {
     p.mailer_templates_magic_link_content = CODE_EMAIL('Sign in to PolicyDesk'); p.mailer_subjects_magic_link = 'Your PolicyDesk code';
   }
   if (smtp) {
@@ -311,14 +331,23 @@ function client(token, base = process.env.PD_SUPABASE_API || 'https://api.supaba
 }
 
 async function connect() {
-  let token = process.env.SUPABASE_ACCESS_TOKEN || '';
-  if (!token) {
-    say('Create a personal access token at https://supabase.com/dashboard/account/tokens (name it "policydesk setup").');
-    token = await secret('Supabase access token');
+  let token = '', api, projects;
+  for (let tries = 0; !projects; tries++) {
+    let typed = tries === 0 ? process.env.SUPABASE_ACCESS_TOKEN : '';
+    if (!typed) {
+      if (tries === 0) say('Create a personal access token at https://supabase.com/dashboard/account/tokens (name it "policydesk setup").');
+      typed = await secret('Supabase access token');
+    }
+    if (!typed) throw new Error('A Supabase access token is needed.');
+    token = cleanToken(typed);
+    if (!token) say(`  That is not a Supabase access token (${tokenHint(typed)}). Copy it again from the Supabase page and paste it once.`);
+    else {
+      api = client(token);
+      try { projects = await api('GET', '/v1/projects'); }
+      catch (e) { if (!/^401\b/.test(e.message)) throw e; say('  Supabase did not accept that token: it may be deleted, or only part of it was copied. Make a new one and paste it.'); }
+    }
+    if (!projects && tries >= 2) throw new Error('No working access token after 3 tries.');
   }
-  if (!token) throw new Error('A Supabase access token is needed.');
-  const api = client(token);
-  const projects = await api('GET', '/v1/projects');
   const fromEnv = parseRef(readEnv(read('apps', 'mobile', '.env')).EXPO_PUBLIC_SUPABASE_URL);
   const def = fromEnv && !PLACEHOLDER.test(fromEnv) ? fromEnv : projects.length === 1 ? projects[0].id || projects[0].ref : '';
   if (projects.length) say(`Your projects: ${projects.map((p) => `${p.name} (${p.id || p.ref}, ${p.region})`).join('; ')}`);
@@ -398,7 +427,7 @@ async function setup() {
       const pass = await secret('Brevo SMTP key');
       const from = await ask('Send codes from (an address you verified in Brevo)');
       smtp = { host: await ask('SMTP server', 'smtp-relay.brevo.com'), port: await ask('Port', '587'), user, pass, from, name: 'PolicyDesk' };
-    } else todo.push('Connect an email sender (Brevo) so agents get their login codes: run this script again.');
+    } else todo.push('Connect an email sender (Brevo) and run this script again: until then login emails have no code, so nobody can sign in by email (Sign in with password still works).');
   }
   const patch = authPatch(cfg, { smtp });
   if (Object.keys(patch).length) { await c.api('PATCH', `/v1/projects/${c.ref}/config/auth`, patch); say(`  updated: ${Object.keys(patch).filter((k) => k !== 'smtp_pass').join(', ')}`); }
