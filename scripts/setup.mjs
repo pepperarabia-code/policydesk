@@ -2,6 +2,7 @@
 // PolicyDesk — one-command setup. Run from the policydesk folder. Safe to run again: it skips what is done.
 //
 //   node scripts/setup.mjs                  set up or update the Supabase project and fill every config file
+//   node scripts/setup.mjs email            connect or change the email sender for login codes (Brevo SMTP)
 //   node scripts/setup.mjs admin <email>    make that login a platform admin (sign in to the app once first)
 //   node scripts/setup.mjs review <email>   create the store-review login with a yearly plan and sample records
 //   node scripts/setup.mjs pages <link>     put the admin panel and billing site online (GitHub Pages; <link> is
@@ -238,6 +239,15 @@ export function authPatch(cfg, { smtp, redirects = [] } = {}) {
   return p;
 }
 
+/** A pasted Brevo SMTP key without what pasting adds, and what is wrong with it (never showing it). */
+export function smtpKey(s) {
+  const key = String(s || '').replace(/\x1b\[20[01]~/g, '').replace(/[\s'"`]/g, '');
+  if (!key) return { key, problem: 'nothing was pasted' };
+  if (/^xkeysib-/.test(key)) return { key, problem: 'that is a Brevo API key; the SMTP page makes a different one, the SMTP key' };
+  if (key.length < 16) return { key, problem: `only ${key.length} characters arrived; the whole key is much longer` };
+  return { key, problem: null };
+}
+
 /** Schedules: nightly admin totals and the 9 am WhatsApp job (supabase/setup/cron.sql), with the key in the vault. */
 export function cronSql(ref, serviceKey) {
   const k = lit(serviceKey);
@@ -416,22 +426,7 @@ async function setup() {
   try { await c.sql(cronSql(c.ref, c.keys.service)); say('  scheduled'); }
   catch (e) { todo.push(`Schedules failed (${e.message}). Turn on pg_cron and pg_net in Database > Extensions, then run this script again.`); }
 
-  step('Login emails');
-  const cfg = await c.api('GET', `/v1/projects/${c.ref}/config/auth`);
-  let smtp = null;
-  if (cfg.smtp_host) say(`  sending through ${cfg.smtp_host}`);
-  else {
-    say("Supabase's own email sender only reaches your team. For agents, use a free Brevo account (brevo.com > SMTP & API > SMTP).");
-    const user = await ask('Brevo SMTP login (blank to skip for now)');
-    if (user) {
-      const pass = await secret('Brevo SMTP key');
-      const from = await ask('Send codes from (an address you verified in Brevo)');
-      smtp = { host: await ask('SMTP server', 'smtp-relay.brevo.com'), port: await ask('Port', '587'), user, pass, from, name: 'PolicyDesk' };
-    } else todo.push('Connect an email sender (Brevo) and run this script again: until then login emails have no code, so nobody can sign in by email (Sign in with password still works).');
-  }
-  const patch = authPatch(cfg, { smtp });
-  if (Object.keys(patch).length) { await c.api('PATCH', `/v1/projects/${c.ref}/config/auth`, patch); say(`  updated: ${Object.keys(patch).filter((k) => k !== 'smtp_pass').join(', ')}`); }
-  else say('  already set (6-digit codes, confirm email, app redirect)');
+  await loginEmails(c);
 
   step('Platform admin');
   const adminEmail = await ask('Your email for the admin panel (sign in to the app once first; blank to skip)');
@@ -445,6 +440,35 @@ async function setup() {
   say('  3. Admin panel online: node scripts/setup.mjs pages https://github.com/<you>/policydesk-web');
   say('  4. Store review login: node scripts/setup.mjs review review@yourdomain.in');
   if (todo.length) { say('\nStill to do:'); todo.forEach((t) => say(`  - ${t}`)); }
+}
+
+// change: ask for new sender details even when one is already connected (the "email" command)
+async function loginEmails(c, { change = false } = {}) {
+  step('Login emails');
+  const cfg = await c.api('GET', `/v1/projects/${c.ref}/config/auth`);
+  let smtp = null;
+  if (cfg.smtp_host && !change) say(`  sending through ${cfg.smtp_host}`);
+  else {
+    if (cfg.smtp_host) say(`  now sending through ${cfg.smtp_host} as ${cfg.smtp_admin_email}; leave the login blank to keep it.`);
+    else say("Supabase's own email sender only reaches your team. For agents, use a free Brevo account (Brevo > SMTP & API > SMTP).");
+    const user = (await ask('Brevo SMTP login (the Login shown on that page, ends in @smtp-brevo.com; blank to skip)')).replace(/\s/g, '');
+    if (user) {
+      let pass = '';
+      for (let tries = 0; !pass; tries++) {
+        const { key, problem } = smtpKey(await secret('Brevo SMTP key'));
+        if (!problem) pass = key;
+        else if (tries >= 2) throw new Error(`No usable SMTP key after 3 tries (${problem}).`);
+        else say(`  That is not an SMTP key (${problem}). Copy it again and paste it once.`);
+      }
+      const from = (await ask('Send codes from (a sender address verified in Brevo > Senders)')).replace(/\s/g, '');
+      if (!/^[^@]+@[^@]+\.[^@]+$/.test(from)) throw new Error('That is not an email address. Nothing was changed.');
+      smtp = { host: await ask('SMTP server', 'smtp-relay.brevo.com'), port: await ask('Port', '587'), user, pass, from, name: 'PolicyDesk' };
+    } else if (!cfg.smtp_host) todo.push('Connect an email sender (Brevo): node scripts/setup.mjs email. Until then login emails have no code, so nobody can sign in by email (Sign in with password still works).');
+  }
+  const patch = authPatch(cfg, { smtp });
+  if (Object.keys(patch).length) { await c.api('PATCH', `/v1/projects/${c.ref}/config/auth`, patch); say(`  updated: ${Object.keys(patch).filter((k) => k !== 'smtp_pass').join(', ')}`); }
+  else say('  already set (6-digit codes, confirm email, app redirect)');
+  if (smtp) say('  Test it: sign in to the app with any email address; the code should arrive within a minute (check spam the first time).');
 }
 
 async function makeAdmin(c, email) {
@@ -509,9 +533,10 @@ async function main() {
     if (!cmd) await setup();
     else if (cmd === 'admin') { if (!arg) throw new Error('Usage: node scripts/setup.mjs admin you@example.com'); await makeAdmin(await connect(), arg); }
     else if (cmd === 'review') await review(await connect(), arg);
+    else if (cmd === 'email') { await loginEmails(await connect(), { change: true }); todo.forEach((t) => say(`  - ${t}`)); }
     else if (cmd === 'sites') await sites();
     else if (cmd === 'pages') await pages(arg);
-    else throw new Error(`Unknown command "${cmd}". Use: (nothing), admin <email>, review <email>, pages <github repo link> or sites.`);
+    else throw new Error(`Unknown command "${cmd}". Use: (nothing), email, admin <email>, review <email>, pages <github repo link> or sites.`);
   } catch (e) {
     console.error(`\nStopped: ${e.message}`);
     process.exitCode = 1;

@@ -48,6 +48,7 @@ Sections 2–5 below are the same steps by hand, for reference or if the script 
 3. **Authentication → Sign In / Providers → Email**: keep Email on, turn **Confirm email** on, set **Email OTP length = 6**.
 4. **Login emails (required):** Supabase's built-in email sender only reaches your own team, so connect a free sender:
    - Create a free account at brevo.com, verify a sender address, get the SMTP login.
+   - Quickest: `node scripts/setup.mjs email` asks for Brevo's details and does the next three points for you.
    - Supabase → **Authentication → Emails → SMTP Settings** → enable custom SMTP and paste Brevo's details.
    - **Authentication → Emails → Templates**: put the code in **both Confirm signup and Magic Link** (a new agent gets "Confirm signup", a returning one "Magic Link"), for example: `Your PolicyDesk login code is {{ .Token }}`. Without it in Confirm signup, new agents get a link instead of a code.
    - **Authentication → Rate Limits**: raise "emails per hour" to what you expect (e.g. 100).

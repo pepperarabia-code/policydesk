@@ -12,7 +12,7 @@ import { describe, test } from 'node:test';
 import { dueItems, outstanding } from '../apps/mobile/src/lib/domain.ts';
 import {
   applyMigrations, authPatch, cleanToken, cronSql, githubRepo, mergeAllowList, migrationFiles, parseRef, pickKeys, publicEnv,
-  publishPages, readEnv, reviewSql, rowsOf, setEasEnv, setEnvVars, setSiteConfig, tokenHint
+  publishPages, readEnv, reviewSql, rowsOf, setEasEnv, setEnvVars, setSiteConfig, smtpKey, tokenHint
 } from '../scripts/setup.mjs';
 import { SUPABASE_STANDINS } from '../supabase/tests/standins.mjs';
 
@@ -262,5 +262,15 @@ describe('access token prompt', () => {
     const hint = tokenHint('sbp_secretpart');
     assert.match(hint, /14 characters arrived/);
     assert.ok(!hint.includes('secretpart'));
+  });
+
+  test('takes a Brevo SMTP key, cleans pasting, and refuses an API key without showing it', () => {
+    const key = `xsmtpsib-${'0a1b2c3d'.repeat(8)}-ABCdef123456789z`; // made up, same shape as a real one
+    assert.deepEqual(smtpKey(`\x1b[200~ ${key}\r\n\x1b[201~`), { key, problem: null });
+    assert.match(smtpKey('').problem, /nothing was pasted/);
+    assert.match(smtpKey(`xkeysib-${'0'.repeat(64)}`).problem, /API key/);
+    const short = smtpKey('xsmtpsib-12');
+    assert.match(short.problem, /11 characters/);
+    assert.ok(!short.problem.includes('xsmtpsib'));
   });
 });
