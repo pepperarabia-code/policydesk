@@ -5,13 +5,13 @@ import { PGlite } from '@electric-sql/pglite';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { dueItems, outstanding } from '../apps/mobile/src/lib/domain.ts';
 import {
-  applyMigrations, authPatch, cleanToken, cronSql, githubRepo, mergeAllowList, migrationFiles, parseRef, pickKeys, publicEnv,
+  APP_FILE, applyMigrations, authPatch, cleanToken, cronSql, githubRepo, latestApk, mergeAllowList, migrationFiles, parseRef, pickKeys, publicEnv,
   publishPages, readEnv, reviewSql, rowsOf, setEasEnv, setEnvVars, setSiteConfig, smtpKey, tokenHint
 } from '../scripts/setup.mjs';
 import { SUPABASE_STANDINS } from '../supabase/tests/standins.mjs';
@@ -217,7 +217,7 @@ describe('GitHub Pages', () => {
     try {
       const remote = join(tmp, 'remote.git');
       git('init', '-q', '--bare', remote);
-      assert.equal(publishPages(remote, 'tester'), true);
+      assert.equal(publishPages(remote, 'tester', 'git', null), true);
       const files = () => git('--git-dir', remote, 'ls-tree', '-r', '--name-only', 'main').trim().split('\n');
       const list = files();
       for (const f of ['.nojekyll', 'index.html', 'admin/index.html', 'admin/config.js', 'admin/delete.html', 'admin/privacy.html', 'pay/index.html', 'pay/config.js', 'pay/legal.html', 'pay/privacy.html']) assert.ok(list.includes(f), f);
@@ -227,7 +227,7 @@ describe('GitHub Pages', () => {
       // a public repo must not show a personal email
       assert.equal(git('--git-dir', remote, 'log', '-1', '--format=%an <%ae>', 'main').trim(), 'tester <tester@users.noreply.github.com>');
 
-      assert.equal(publishPages(remote, 'tester'), false);
+      assert.equal(publishPages(remote, 'tester', 'git', null), false);
 
       const work = join(tmp, 'work');
       git('clone', '-q', '-b', 'main', remote, work);
@@ -236,9 +236,34 @@ describe('GitHub Pages', () => {
       git('-C', work, 'add', '-A');
       git('-C', work, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'stray');
       git('-C', work, 'push', '-q', 'origin', 'HEAD:main');
-      assert.equal(publishPages(remote, 'tester'), true);
+      assert.equal(publishPages(remote, 'tester', 'git', null), true);
       assert.ok(!files().includes('stray.txt'));
       assert.equal(git('--git-dir', remote, 'show', 'main:CNAME'), 'pay.example.in'); // the custom domain stays
+    } finally { rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
+  });
+
+  test('publishes the newest signed APK under one fixed name, with a download button', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'pd-apk-test-'));
+    const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: 'pipe' });
+    try {
+      const builds = join(tmp, 'builds');
+      mkdirSync(builds);
+      assert.equal(latestApk(builds), null);
+      writeFileSync(join(builds, 'PolicyDesk-1.0.0.apk'), 'old');
+      writeFileSync(join(builds, 'PolicyDesk-1.1.0.apk'), 'new app');
+      writeFileSync(join(builds, 'PolicyDesk-1.2.0-NO-SERVER.apk'), 'test build, never published');
+      utimesSync(join(builds, 'PolicyDesk-1.0.0.apk'), new Date(2026, 0, 1), new Date(2026, 0, 1));
+      const apk = latestApk(builds);
+      assert.equal(apk, join(builds, 'PolicyDesk-1.1.0.apk'));
+
+      const remote = join(tmp, 'remote.git');
+      git('init', '-q', '--bare', remote);
+      assert.equal(publishPages(remote, 'tester', 'git', apk), true);
+      assert.equal(git('--git-dir', remote, 'show', `main:${APP_FILE}`), 'new app');
+      const home = git('--git-dir', remote, 'show', 'main:index.html');
+      assert.match(home, new RegExp(`href="${APP_FILE}" download`));
+      assert.match(home, /Version 1\.1\.0/);
+      assert.equal(latestApk(join(tmp, 'missing')), null);
     } finally { rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
   });
 });

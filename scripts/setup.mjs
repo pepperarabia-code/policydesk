@@ -15,7 +15,7 @@
 // deploy the server functions.
 
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -128,22 +128,47 @@ export function githubRepo(link) {
   return { owner, repo, remote: `https://github.com/${owner}/${repo}.git`, pages: repo.toLowerCase() === `${owner.toLowerCase()}.github.io` ? host : `${host}${repo}/` };
 }
 
-const PAGES_HOME = `<!doctype html>
+export const APP_FILE = 'PolicyDesk.apk'; // one name for every version, so the download link never changes
+
+/** The newest signed APK that build-apk.ps1 made (builds/PolicyDesk-<version>.apk), or null. Test builds are skipped. */
+export function latestApk(dir = at('builds')) {
+  if (!existsSync(dir)) return null;
+  const apks = readdirSync(dir).filter((f) => /^PolicyDesk-\d+(\.\d+)*\.apk$/.test(f)).map((f) => path.join(dir, f));
+  return apks.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] || null;
+}
+
+function pagesHome(app) {
+  const download = app ? `<p><a class="btn" href="${APP_FILE}" download>Download the Android app</a><br>
+<small>Version ${app.version}, ${app.mb} MB. Open the downloaded file to install. If the phone asks, allow installs from this browser.
+If Google Play Protect says the app is unrecognised, tap More details, then Install anyway.</small></p>
+` : '';
+  return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PolicyDesk</title>
 <style>body{font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;color:#13201b;line-height:1.6}
-h1{color:#0E6B4F;margin-bottom:4px}a{color:#0E6B4F}li{margin:6px 0}</style></head>
+h1{color:#0E6B4F;margin-bottom:4px}a{color:#0E6B4F}li{margin:6px 0}small{color:#4a5a54}
+.btn{display:inline-block;background:#0E6B4F;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;margin:8px 0}</style></head>
 <body><h1>PolicyDesk</h1><p>The policy and renewal organiser for insurance agents.</p>
-<ul><li><a href="pay/">Plans and payment</a></li><li><a href="pay/legal.html">Terms, refunds and contact</a></li>
+${download}<ul><li><a href="pay/">Plans and payment</a></li><li><a href="pay/legal.html">Terms, refunds and contact</a></li>
 <li><a href="pay/privacy.html">Privacy policy</a></li><li><a href="admin/delete.html">Delete your account</a></li></ul>
 </body></html>
 `;
+}
 
-/** Lays out the GitHub Pages site in dir: the admin panel in admin/, the billing site in pay/, a start page. */
-export function buildPagesSite(dir) {
+/**
+ * Lays out the GitHub Pages site in dir: the admin panel in admin/, the billing site in pay/, the Android app (when
+ * an APK is given) and a start page with its download button. Each new APK adds its size to the repo's history;
+ * GitHub is fine with that for dozens of versions.
+ */
+export function buildPagesSite(dir, apk = null) {
   cpSync(at('apps', 'admin'), path.join(dir, 'admin'), { recursive: true });
   cpSync(at('apps', 'billing'), path.join(dir, 'pay'), { recursive: true });
-  writeFileSync(path.join(dir, 'index.html'), PAGES_HOME);
+  let app = null;
+  if (apk) {
+    copyFileSync(apk, path.join(dir, APP_FILE));
+    app = { version: path.basename(apk).replace(/^PolicyDesk-|\.apk$/g, ''), mb: (statSync(apk).size / 1048576).toFixed(0) };
+  }
+  writeFileSync(path.join(dir, 'index.html'), pagesHome(app));
   writeFileSync(path.join(dir, '.nojekyll'), ''); // serve the files as they are
 }
 
@@ -152,7 +177,7 @@ export function buildPagesSite(dir) {
  * public web pages, never the code. Commits use the owner's GitHub "noreply" address, so no personal email
  * appears in a public repo. Returns false when nothing changed.
  */
-export function publishPages(remote, owner, gitCmd = 'git') {
+export function publishPages(remote, owner, gitCmd = 'git', apk = latestApk()) {
   // no shell: the remote is user text. Clone and push show their output, and any GitHub sign-in prompt.
   const git = (args, cwd, show = false) => {
     const r = spawnSync(gitCmd, args, { cwd, encoding: 'utf8', stdio: show ? 'inherit' : 'pipe' });
@@ -168,7 +193,7 @@ export function publishPages(remote, owner, gitCmd = 'git') {
     else git(['symbolic-ref', 'HEAD', 'refs/heads/main'], repo);
     // replace everything except CNAME, where GitHub keeps a custom domain set in Settings > Pages
     for (const f of readdirSync(repo)) if (f !== '.git' && f !== 'CNAME') rmSync(path.join(repo, f), { recursive: true, force: true, maxRetries: 5 });
-    buildPagesSite(repo);
+    buildPagesSite(repo, apk);
     git(['add', '-A'], repo);
     if (!git(['status', '--porcelain'], repo).trim()) return false;
     git(['-c', `user.name=${owner}`, '-c', `user.email=${owner}@users.noreply.github.com`, 'commit', '-q', '-m', 'Publish the PolicyDesk web pages'], repo);
@@ -515,10 +540,13 @@ async function pages(link) {
   for (const [dir] of SITES) if (PLACEHOLDER.test(read(...dir.split('/'), 'config.js'))) throw new Error(`${dir}/config.js is not filled in yet: run node scripts/setup.mjs first.`);
   say(`Publishing the admin panel and payment page to ${gh.remote}`);
   say('The first time, Git opens a GitHub sign-in window: sign in there.');
-  const changed = publishPages(gh.remote, gh.owner);
+  const apk = latestApk();
+  say(apk ? `  with the Android app: builds/${path.basename(apk)}` : '  no APK in builds/ yet, so no app download (make one with scripts\\build-apk.ps1, then run this again)');
+  const changed = publishPages(gh.remote, gh.owner, 'git', apk);
   say(changed ? '  uploaded' : '  no changes since the last upload');
   say(`\nFirst time only: on GitHub open ${gh.owner}/${gh.repo} > Settings > Pages > "Deploy from a branch" > main, / (root) > Save.`);
   say('(Free GitHub accounts serve Pages only from a public repo.) A minute after each upload the pages are live:');
+  if (apk) say(`  Android app:     ${gh.pages}${APP_FILE}   (share this link; it stays the same for every new version)`);
   say(`  Admin panel:     ${gh.pages}admin/`);
   say(`  Payment page:    ${gh.pages}pay/`);
   say(`  Privacy policy:  ${gh.pages}pay/privacy.html`);
