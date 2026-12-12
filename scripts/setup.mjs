@@ -3,6 +3,7 @@
 //
 //   node scripts/setup.mjs                  set up or update the Supabase project and fill every config file
 //   node scripts/setup.mjs email            connect or change the email sender for login codes (Brevo SMTP)
+//   node scripts/setup.mjs smtp-check       ask Brevo whether an SMTP key works (no email is sent)
 //   node scripts/setup.mjs admin <email>    make that login a platform admin (sign in to the app once first)
 //   node scripts/setup.mjs review <email>   create the store-review login with a yearly plan and sample records
 //   node scripts/setup.mjs pages <link>     put the admin panel and billing site online (GitHub Pages; <link> is
@@ -16,10 +17,12 @@
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
+import tls from 'node:tls';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -273,6 +276,58 @@ export function smtpKey(s) {
   return { key, problem: null };
 }
 
+/** Reads whole SMTP replies from a socket: a reply ends with the line that has a space after its 3-digit code. */
+function smtpConversation(socket) {
+  let buf = '', pending = null, failed = null;
+  const settle = () => {
+    if (!pending) return;
+    const m = buf.match(/^(?:\d{3}-[^\r\n]*\r\n)*\d{3}(?: [^\r\n]*)?\r\n/);
+    const p = pending;
+    if (m) { buf = buf.slice(m[0].length); pending = null; p.resolve(m[0].trim()); }
+    else if (failed) { pending = null; p.reject(failed); }
+  };
+  const onData = (d) => { buf += d; settle(); };
+  const onEnd = () => { failed ||= new Error('the server closed the connection'); settle(); };
+  const onError = (e) => { failed ||= e; settle(); };
+  socket.setEncoding('utf8');
+  socket.on('data', onData); socket.on('end', onEnd); socket.on('error', onError);
+  return {
+    reply: () => new Promise((resolve, reject) => { pending = { resolve, reject }; settle(); }),
+    send: (line) => socket.write(`${line}\r\n`),
+    release: () => { socket.off('data', onData); socket.off('end', onEnd); socket.off('error', onError); socket.on('error', () => {}); },
+  };
+}
+
+/**
+ * Asks an SMTP server whether it accepts this login (EHLO, STARTTLS, AUTH LOGIN), then quits: no email is sent.
+ * Resolves { ok, reply } with the server's answer to the password; rejects when the server cannot be reached.
+ */
+export async function smtpLoginCheck({ host, port = 587, user, pass, starttls = true, timeoutMs = 20000 }) {
+  const plain = net.connect(Number(port), host);
+  let sock = plain;
+  const timer = setTimeout(() => sock.destroy(new Error(`no answer from ${host}:${port} within ${timeoutMs / 1000} s`)), timeoutMs);
+  try {
+    let c = smtpConversation(plain);
+    const expect = async (code) => { const r = await c.reply(); if (!r.startsWith(code)) throw new Error(`the server answered: ${r}`); return r; };
+    await expect('220');
+    c.send('EHLO policydesk-setup'); await expect('250');
+    if (starttls) {
+      c.send('STARTTLS'); await expect('220');
+      c.release();
+      sock = tls.connect({ socket: plain, servername: host });
+      await new Promise((resolve, reject) => { sock.once('secureConnect', resolve); sock.once('error', reject); });
+      c = smtpConversation(sock);
+      c.send('EHLO policydesk-setup'); await expect('250');
+    }
+    c.send('AUTH LOGIN'); await expect('334');
+    c.send(Buffer.from(user).toString('base64')); await expect('334');
+    c.send(Buffer.from(pass).toString('base64'));
+    const reply = await c.reply();
+    c.send('QUIT');
+    return { ok: reply.startsWith('235'), reply };
+  } finally { clearTimeout(timer); sock.destroy(); plain.destroy(); }
+}
+
 /** Schedules: nightly admin totals and the 9 am WhatsApp job (supabase/setup/cron.sql), with the key in the vault. */
 export function cronSql(ref, serviceKey) {
   const k = lit(serviceKey);
@@ -496,6 +551,17 @@ async function loginEmails(c, { change = false } = {}) {
   if (smtp) say('  Test it: sign in to the app with any email address; the code should arrive within a minute (check spam the first time).');
 }
 
+// Answers "is this the right SMTP key?" before it goes into Supabase, where it can no longer be seen.
+async function smtpCheck(login) {
+  const user = (login || await ask('Brevo SMTP login (the Login on Brevo > SMTP & API > SMTP)')).replace(/\s/g, '');
+  const { key, problem } = smtpKey(await secret('SMTP key to check'));
+  if (problem) throw new Error(`That is not an SMTP key (${problem}).`);
+  say('Asking smtp-relay.brevo.com whether it accepts this login (no email is sent)...');
+  const r = await smtpLoginCheck({ host: 'smtp-relay.brevo.com', port: 587, user, pass: key });
+  if (r.ok) say('  Brevo ACCEPTED this key. Paste the same key into Supabase > Authentication > Emails > SMTP Settings > Password, then Save changes.');
+  else say(`  Brevo REFUSED this key: ${r.reply}\n  Make a new key on Brevo's SMTP page and copy it with the copy button in the window that shows it once.`);
+}
+
 async function makeAdmin(c, email) {
   const r = await c.sql(`insert into public.admins (user_id) select id from auth.users where lower(email) = ${lit(email.trim().toLowerCase())} on conflict do nothing returning user_id`);
   const known = (await c.sql(`select 1 from auth.users where lower(email) = ${lit(email.trim().toLowerCase())}`)).length;
@@ -561,10 +627,11 @@ async function main() {
     if (!cmd) await setup();
     else if (cmd === 'admin') { if (!arg) throw new Error('Usage: node scripts/setup.mjs admin you@example.com'); await makeAdmin(await connect(), arg); }
     else if (cmd === 'review') await review(await connect(), arg);
+    else if (cmd === 'smtp-check') await smtpCheck(arg);
     else if (cmd === 'email') { await loginEmails(await connect(), { change: true }); todo.forEach((t) => say(`  - ${t}`)); }
     else if (cmd === 'sites') await sites();
     else if (cmd === 'pages') await pages(arg);
-    else throw new Error(`Unknown command "${cmd}". Use: (nothing), email, admin <email>, review <email>, pages <github repo link> or sites.`);
+    else throw new Error(`Unknown command "${cmd}". Use: (nothing), email, smtp-check [login], admin <email>, review <email>, pages <github repo link> or sites.`);
   } catch (e) {
     console.error(`\nStopped: ${e.message}`);
     process.exitCode = 1;

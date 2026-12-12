@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { dueItems, outstanding } from '../apps/mobile/src/lib/domain.ts';
 import {
   APP_FILE, applyMigrations, authPatch, cleanToken, cronSql, githubRepo, latestApk, mergeAllowList, migrationFiles, parseRef, pickKeys, publicEnv,
-  publishPages, readEnv, reviewSql, rowsOf, setEasEnv, setEnvVars, setSiteConfig, smtpKey, tokenHint
+  publishPages, readEnv, reviewSql, rowsOf, setEasEnv, setEnvVars, setSiteConfig, smtpKey, smtpLoginCheck, tokenHint
 } from '../scripts/setup.mjs';
 import { SUPABASE_STANDINS } from '../supabase/tests/standins.mjs';
 
@@ -297,5 +298,38 @@ describe('access token prompt', () => {
     const short = smtpKey('xsmtpsib-12');
     assert.match(short.problem, /11 characters/);
     assert.ok(!short.problem.includes('xsmtpsib'));
+  });
+
+  test('asks an SMTP server whether a login works, without sending mail', async () => {
+    const said = [];
+    const server = createServer((s) => {
+      s.setEncoding('utf8');
+      s.on('error', () => {}); // the check hangs up right after QUIT
+      s.write('220 fake ready\r\n');
+      let step = 0, user = '';
+      s.on('data', (d) => {
+        for (const line of d.split('\r\n').filter(Boolean)) {
+          said.push(line);
+          if (line.startsWith('EHLO')) s.write('250-fake\r\n250-PIPELINING\r\n250 AUTH LOGIN\r\n');
+          else if (line === 'AUTH LOGIN') s.write('334 VXNlcm5hbWU6\r\n');
+          else if (line === 'QUIT') s.end('221 bye\r\n');
+          else if (step === 0) { user = Buffer.from(line, 'base64').toString(); step = 1; s.write('334 UGFzc3dvcmQ6\r\n'); }
+          else if (step === 1) {
+            step = 2;
+            const ok = user === 'u@smtp-brevo.com' && Buffer.from(line, 'base64').toString() === 'right-key';
+            s.write(ok ? '235 2.7.0 Authentication successful\r\n' : '535 5.7.8 Authentication failed\r\n');
+          }
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    try {
+      const check = (pass) => smtpLoginCheck({ host: '127.0.0.1', port, user: 'u@smtp-brevo.com', pass, starttls: false, timeoutMs: 5000 });
+      assert.deepEqual(await check('right-key'), { ok: true, reply: '235 2.7.0 Authentication successful' });
+      assert.deepEqual(await check('wrong-key'), { ok: false, reply: '535 5.7.8 Authentication failed' });
+      assert.ok(!said.some((l) => /^(MAIL|RCPT|DATA)/.test(l)), 'never starts an email');
+      await assert.rejects(smtpLoginCheck({ host: '127.0.0.1', port: 9, user: 'u', pass: 'p', starttls: false, timeoutMs: 4000 }));
+    } finally { server.close(); }
   });
 });

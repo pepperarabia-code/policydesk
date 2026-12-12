@@ -4,6 +4,13 @@ import { googleEnabled, signInWithGoogle } from '../src/lib/oauth';
 import { supabase } from '../src/lib/supabase';
 import { Btn, C, Card, Field, Note, Screen } from '../src/ui/kit';
 
+// Supabase's own wording is technical ("Error sending confirmation email"); agents get a plain next step instead.
+function codeError(message: string) {
+  if (/security purposes|rate limit|too many/i.test(message)) return 'Please wait a minute, then ask for a new code.';
+  if (/sending|smtp|mail/i.test(message)) return 'We could not send the code just now. Please try again in a few minutes.';
+  return message;
+}
+
 export default function Login() {
   const [email, setEmail] = useState(''); const [code, setCode] = useState(''); const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false); const [err, setErr] = useState('');
@@ -17,7 +24,7 @@ export default function Login() {
   const send = async () => {
     setErr(''); if (!/^\S+@\S+\.\S+$/.test(email.trim())) { setErr('Enter a valid email address'); return; }
     setBusy(true); const { error } = await supabase.auth.signInWithOtp({ email: email.trim().toLowerCase() }); setBusy(false);
-    if (error) setErr(error.message); else setSent(true);
+    if (error) setErr(codeError(error.message)); else setSent(true);
   };
   const google = async () => {
     setErr(''); setBusy(true);
@@ -41,6 +48,7 @@ export default function Login() {
           </>
         ) : !sent ? (
           <>
+            <Note>New to PolicyDesk? Enter your email and tap Send login code. Your account is created when you type the code; there is no separate sign-up.</Note>
             <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" placeholder="you@example.com" error={err} />
             <Btn v="pri" title={busy ? 'Sending…' : 'Send login code'} disabled={busy} onPress={send} />
             {googleEnabled ? <>
